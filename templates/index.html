@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RealEstateAPI address lookup</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --ink: #1d2330; --muted: #667085; --line: #e4e7ec;
+    --accent: #2f6fed; --ok: #12805c; --bad: #c4320a; --chip: #eef2ff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--ink); }
+  header { padding: 20px 28px 8px; }
+  header h1 { margin: 0; font-size: 20px; }
+  header p { margin: 4px 0 0; color: var(--muted); }
+  main { padding: 12px 28px 40px; max-width: 1280px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; }
+  .warn { background: #fff4e5; border-color: #f5c27a; }
+  .search { position: relative; display: flex; gap: 8px; }
+  .search input { flex: 1; font-size: 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+  button { font: inherit; padding: 9px 16px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
+  button.ghost { background: #fff; color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  #suggest { position: absolute; top: 46px; left: 0; right: 110px; background: #fff; border: 1px solid var(--line); border-radius: 8px; z-index: 10; box-shadow: 0 6px 20px rgba(0,0,0,.08); display: none; max-height: 320px; overflow: auto; }
+  #suggest div { padding: 8px 12px; cursor: pointer; }
+  #suggest div:hover, #suggest div.active { background: var(--chip); }
+  .eps { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px 16px; margin-top: 14px; }
+  .eps label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+  .eps small { display: block; color: var(--muted); }
+  .eps code { font-size: 11px; color: var(--muted); }
+  .summary { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+  .stat { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .stat b { display: block; font-size: 16px; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--line); margin-bottom: 12px; }
+  .tab { padding: 8px 12px; border: 1px solid transparent; border-bottom: none; border-radius: 8px 8px 0 0; cursor: pointer; color: var(--muted); background: none; }
+  .tab.on { background: #fff; border-color: var(--line); color: var(--ink); margin-bottom: -1px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  .dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); }
+  .meta { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+  .views { display: flex; gap: 6px; margin-bottom: 10px; }
+  .views button { padding: 4px 10px; font-size: 12px; }
+  details { border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; background: #fff; }
+  details > summary { padding: 8px 12px; cursor: pointer; font-weight: 600; }
+  details > summary .count { font-weight: 400; color: var(--muted); }
+  details .body { padding: 0 12px 12px; overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: #fafbfc; font-weight: 600; white-space: nowrap; }
+  td.k { color: var(--muted); white-space: nowrap; width: 1%; }
+  .null { color: #b0b6c3; }
+  pre { background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; overflow: auto; max-height: 640px; font-size: 12px; }
+  .filter { width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 10px; }
+  .err { color: var(--bad); }
+  .row { display: flex; gap: 8px; align-items: center; }
+  textarea { width: 100%; font: 12px ui-monospace, Consolas, monospace; border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>RealEstateAPI address lookup</h1>
+  <p>Type an address, pick the endpoints to try, and compare what each one returns. Calling <code>{{ api_base }}</code>.</p>
+</header>
+<main>
+  {% if not has_key %}
+  <div class="card warn"><b>No API key found.</b> Copy <code>.env.example</code> to <code>.env</code>, paste your key from the RealEstateAPI dashboard after <code>REALESTATEAPI_KEY=</code>, and restart <code>python app.py</code>.</div>
+  {% endif %}
+
+  <div class="card">
+    <div class="search">
+      <input id="addr" placeholder="e.g. 123 Main St, Arlington, VA 22205" autocomplete="off" autofocus>
+      <button id="go">Look up</button>
+      <div id="suggest"></div>
+    </div>
+    <div class="eps">
+      {% for ep in endpoints %}
+      <label><input type="checkbox" name="ep" value="{{ ep.key }}" {% if ep.default %}checked{% endif %}>
+        <span>{{ ep.label }} <code>{{ ep.path }}</code><small>{{ ep.note }}</small></span></label>
+      {% endfor %}
+    </div>
+    <p class="meta" style="margin:12px 0 0">Each checked endpoint is one API call and may use credits on your plan. Suggestions while typing use AutoComplete, which is free.</p>
+  </div>
+
+  <div id="out"></div>
+
+  <div class="card">
+    <details>
+      <summary>Try any endpoint <span class="count">(custom path and JSON body)</span></summary>
+      <div class="body">
+        <div class="row" style="margin-bottom:8px">
+          <input id="cpath" class="filter" style="margin:0" value="/v2/PropertyDetail">
+          <button id="cgo" class="ghost">Send</button>
+        </div>
+        <textarea id="cbody" rows="5">{"address": "123 Main St, Arlington, VA 22205"}</textarea>
+        <div id="cout"></div>
+      </div>
+    </details>
+  </div>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = v => String(v).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const isObj = v => v && typeof v === "object" && !Array.isArray(v);
+const post = (url, body) => fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}).then(r => r.json());
+
+// ---------- autocomplete ----------
+let timer, picks = [], active = -1;
+$("#addr").addEventListener("input", e => {
+  clearTimeout(timer);
+  const q = e.target.value.trim();
+  if (q.length < 3) return hideSuggest();
+  timer = setTimeout(async () => {
+    const r = await post("/api/autocomplete", {search: q}).catch(() => ({data: []}));
+    picks = (r.data || []).map(d => d.title || d.address || [d.street, d.city, d.state, d.zip].filter(Boolean).join(", ")).filter(Boolean);
+    active = -1;
+    renderSuggest();
+  }, 300);
+});
+$("#addr").addEventListener("keydown", e => {
+  const box = $("#suggest");
+  if (e.key === "ArrowDown" && picks.length) { active = Math.min(active + 1, picks.length - 1); renderSuggest(); e.preventDefault(); }
+  else if (e.key === "ArrowUp" && picks.length) { active = Math.max(active - 1, 0); renderSuggest(); e.preventDefault(); }
+  else if (e.key === "Enter") {
+    if (box.style.display === "block" && active >= 0) { choose(picks[active]); e.preventDefault(); }
+    else { hideSuggest(); lookup(); }
+  } else if (e.key === "Escape") hideSuggest();
+});
+document.addEventListener("click", e => { if (!e.target.closest(".search")) hideSuggest(); });
+function renderSuggest() {
+  const box = $("#suggest");
+  if (!picks.length) return hideSuggest();
+  box.innerHTML = picks.map((p, i) => `<div class="${i === active ? "active" : ""}" data-i="${i}">${esc(p)}</div>`).join("");
+  box.querySelectorAll("div").forEach(d => d.onclick = () => choose(picks[d.dataset.i]));
+  box.style.display = "block";
+}
+function hideSuggest() { $("#suggest").style.display = "none"; }
+function choose(p) { $("#addr").value = p; hideSuggest(); }
+
+// ---------- lookup ----------
+$("#go").onclick = lookup;
+let last = null;
+async function lookup() {
+  const address = $("#addr").value.trim();
+  const endpoints = [...document.querySelectorAll("input[name=ep]:checked")].map(x => x.value);
+  if (!address) return;
+  if (!endpoints.length) { $("#out").innerHTML = `<div class="card err">Check at least one endpoint.</div>`; return; }
+  $("#go").disabled = true;
+  $("#out").innerHTML = `<div class="card">Calling ${endpoints.length} endpoint(s)…</div>`;
+  try {
+    const r = await post("/api/lookup", {address, endpoints});
+    if (r.error) throw new Error(r.error);
+    last = r;
+    renderResults(r);
+  } catch (err) {
+    $("#out").innerHTML = `<div class="card err">${esc(err.message)}</div>`;
+  } finally { $("#go").disabled = false; }
+}
+
+// Pull a value from the first path that has one.
+function pick(obj, ...paths) {
+  for (const p of paths) {
+    const v = p.split(".").reduce((o, k) => (o == null ? undefined : o[k]), obj);
+    if (v !== undefined && v !== null && v !== "") return v;
+  }
+  return null;
+}
+const money = v => v == null || isNaN(v) ? v : "$" + Number(v).toLocaleString();
+const num = v => v == null || isNaN(v) ? v : Number(v).toLocaleString();
+
+function summaryCard(r) {
+  const d = r.results.detail && r.results.detail.ok ? (r.results.detail.response.data || {}) : null;
+  const c = r.results.comps && r.results.comps.ok ? r.results.comps.response : null;
+  const a = r.results.avm && r.results.avm.ok ? (r.results.avm.response.data || r.results.avm.response) : null;
+  if (!d && !c && !a) return "";
+  const stats = [];
+  const add = (label, v, fmt = x => x) => { if (v != null) stats.push([label, fmt(v)]); };
+  if (d) {
+    add("Address", pick(d, "propertyInfo.address.label", "propertyInfo.address.address"));
+    add("Owner", pick(d, "ownerInfo.owner1FullName", "ownerInfo.companyName"));
+    add("Property type", pick(d, "propertyType", "propertyInfo.propertyUse"));
+    add("Beds / baths", [pick(d, "propertyInfo.bedrooms"), pick(d, "propertyInfo.bathrooms")].filter(x => x != null).join(" / ") || null);
+    add("Living sq ft", pick(d, "propertyInfo.livingSquareFeet", "propertyInfo.buildingSquareFeet"), num);
+    add("Lot sq ft", pick(d, "propertyInfo.lotSquareFeet", "lotInfo.lotSquareFeet"), num);
+    add("Year built", pick(d, "propertyInfo.yearBuilt"));
+    add("Estimated value", pick(d, "estimatedValue"), money);
+    add("Estimated equity", pick(d, "estimatedEquity"), money);
+    add("Last sale", [pick(d, "lastSaleDate", "lastSale.saleDate"), money(pick(d, "lastSalePrice", "lastSale.saleAmount"))].filter(x => x != null).join(" · ") || null);
+    add("Assessed value", pick(d, "taxInfo.assessedValue"), money);
+    add("Tax amount", pick(d, "taxInfo.taxAmount"), money);
+    add("Owner occupied", pick(d, "ownerOccupied"), String);
+    add("Property id", pick(d, "id"));
+  }
+  if (c) add("Comps value", pick(c, "reapiAvm", "analysis.estimated_value", "analysis.avm", "avm"), money);
+  if (a) add("AVM value", pick(a, "avm", "value", "estimatedValue", "valuation"), money);
+  if (!stats.length) return "";
+  return `<div class="card"><div class="summary">${stats.map(([l, v]) => `<div class="stat"><span>${esc(l)}</span><b>${esc(v)}</b></div>`).join("")}</div></div>`;
+}
+
+function renderResults(r) {
+  const keys = Object.keys(r.results);
+  const tabs = keys.map((k, i) => {
+    const x = r.results[k];
+    return `<button class="tab ${i === 0 ? "on" : ""}" data-k="${k}"><span class="dot ${x.ok ? "ok" : "bad"}"></span>${esc(x.label)}</button>`;
+  }).join("");
+  $("#out").innerHTML = summaryCard(r) + `<div class="card"><div class="tabs">${tabs}<button class="tab" id="dl" style="margin-left:auto">Download all JSON</button></div><div id="pane"></div></div>`;
+  document.querySelectorAll(".tab[data-k]").forEach(t => t.onclick = () => {
+    document.querySelectorAll(".tab").forEach(x => x.classList.remove("on"));
+    t.classList.add("on");
+    showPane(r.results[t.dataset.k]);
+  });
+  $("#dl").onclick = () => {
+    const blob = new Blob([JSON.stringify(r, null, 2)], {type: "application/json"});
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = r.address.replace(/[^a-z0-9]+/gi, "_").slice(0, 60) + ".json";
+    a.click();
+  };
+  showPane(r.results[keys[0]]);
+}
+
+function showPane(x, target = $("#pane")) {
+  const meta = `<div class="meta">POST ${esc(x.url)} · HTTP ${x.status ?? "error"} · ${x.ms} ms · request <code>${esc(JSON.stringify(x.request))}</code></div>`;
+  target.innerHTML = meta + `<div class="views">
+      <button class="ghost" data-v="sections">Sections</button>
+      <button class="ghost" data-v="fields">All fields</button>
+      <button class="ghost" data-v="raw">Raw JSON</button></div><div class="view"></div>`;
+  const view = target.querySelector(".view");
+  const set = v => {
+    target.querySelectorAll(".views button").forEach(b => b.style.background = b.dataset.v === v ? "var(--chip)" : "#fff");
+    if (v === "raw") view.innerHTML = `<pre>${esc(JSON.stringify(x.response, null, 2))}</pre>`;
+    else if (v === "fields") renderFields(x.response, view);
+    else view.innerHTML = renderSections(x);
+  };
+  target.querySelectorAll(".views button").forEach(b => b.onclick = () => set(b.dataset.v));
+  set(x.ok ? "sections" : "raw");
+}
+
+// Sections: one collapsible block per top-level group, so you can see what kinds of data come back.
+function renderSections(x) {
+  const resp = x.response || {};
+  let root = resp;
+  // Most endpoints wrap results in "data"; show the other top-level keys too.
+  const parts = [];
+  for (const [k, v] of Object.entries(resp)) {
+    if (k === "data" && isObj(v)) {
+      for (const [k2, v2] of Object.entries(v)) parts.push([k2, v2]);
+    } else parts.push([k, v]);
+  }
+  const scalars = parts.filter(([, v]) => !(v && typeof v === "object"));
+  const groups = parts.filter(([, v]) => v && typeof v === "object");
+  let html = "";
+  if (scalars.length) html += block("Top-level values", scalars.length, kvTable(Object.fromEntries(scalars)), true);
+  for (const [k, v] of groups) {
+    const n = Array.isArray(v) ? v.length + " items" : Object.keys(v).length + " fields";
+    html += block(k, n, renderValue(v), groups.length <= 3);
+  }
+  return html || `<p class="meta">Empty response.</p>`;
+}
+function block(title, count, inner, open) {
+  return `<details ${open ? "open" : ""}><summary>${esc(title)} <span class="count">(${esc(count)})</span></summary><div class="body">${inner}</div></details>`;
+}
+function renderValue(v) {
+  if (Array.isArray(v)) {
+    if (!v.length) return `<span class="null">empty list</span>`;
+    if (v.every(isObj)) return arrayTable(v);
+    return esc(v.map(i => typeof i === "object" ? JSON.stringify(i) : i).join(", "));
+  }
+  if (isObj(v)) return kvTable(v);
+  return cell(v);
+}
+function cell(v) {
+  if (v === null || v === undefined || v === "") return `<span class="null">—</span>`;
+  if (typeof v === "object") return renderValue(v);
+  return esc(v);
+}
+function kvTable(o) {
+  return `<table>${Object.entries(o).map(([k, v]) => `<tr><td class="k">${esc(k)}</td><td>${cell(v)}</td></tr>`).join("")}</table>`;
+}
+function arrayTable(arr) {
+  const cols = [...new Set(arr.flatMap(o => Object.keys(o)))];
+  const short = v => v && typeof v === "object" ? `<details><summary class="count">${Array.isArray(v) ? v.length + " items" : "object"}</summary><div class="body">${renderValue(v)}</div></details>` : cell(v);
+  return `<table><tr>${cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr>${arr.map(o => `<tr>${cols.map(c => `<td>${short(o[c])}</td>`).join("")}</tr>`).join("")}</table>`;
+}
+
+// All fields: every leaf value flattened to a dotted path, with a filter box.
+function flatten(v, prefix = "", out = []) {
+  if (v && typeof v === "object") {
+    const entries = Array.isArray(v) ? v.map((x, i) => [i, x]) : Object.entries(v);
+    if (!entries.length) out.push([prefix, Array.isArray(v) ? "[]" : "{}"]);
+    for (const [k, x] of entries) flatten(x, prefix ? `${prefix}.${k}` : String(k), out);
+  } else out.push([prefix, v]);
+  return out;
+}
+function renderFields(resp, view) {
+  const rows = flatten(resp);
+  view.innerHTML = `<input class="filter" placeholder="Filter ${rows.length} fields, e.g. owner, tax, mortgage"><div class="t"></div>`;
+  const draw = q => {
+    q = q.toLowerCase();
+    const hits = rows.filter(([k, v]) => !q || k.toLowerCase().includes(q) || String(v).toLowerCase().includes(q));
+    view.querySelector(".t").innerHTML = `<table><tr><th>Field</th><th>Value</th></tr>${hits.slice(0, 2000).map(([k, v]) => `<tr><td class="k">${esc(k)}</td><td>${cell(v)}</td></tr>`).join("")}</table>`;
+  };
+  view.querySelector("input").oninput = e => draw(e.target.value);
+  draw("");
+}
+
+// ---------- custom call ----------
+$("#cgo").onclick = async () => {
+  let body;
+  try { body = JSON.parse($("#cbody").value || "{}"); }
+  catch (e) { $("#cout").innerHTML = `<p class="err">Body is not valid JSON: ${esc(e.message)}</p>`; return; }
+  $("#cout").innerHTML = `<p class="meta">Calling…</p>`;
+  const r = await post("/api/custom", {path: $("#cpath").value, body});
+  if (r.error) { $("#cout").innerHTML = `<p class="err">${esc(r.error)}</p>`; return; }
+  showPane(r, $("#cout"));
+};
+</script>
+</body>
+</html>
