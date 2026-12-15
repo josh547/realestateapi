@@ -106,14 +106,16 @@ const isObj = v => v && typeof v === "object" && !Array.isArray(v);
 const post = (url, body) => fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}).then(r => r.json());
 
 // ---------- autocomplete ----------
-let timer, picks = [], active = -1;
+let timer, picks = [], raw = [], active = -1, picked = null;
 $("#addr").addEventListener("input", e => {
   clearTimeout(timer);
+  picked = null;  // typed over the suggestion, so don't send its fields
   const q = e.target.value.trim();
   if (q.length < 3) return hideSuggest();
   timer = setTimeout(async () => {
     const r = await post("/api/autocomplete", {search: q}).catch(() => ({data: []}));
-    picks = (r.data || []).map(d => d.title || d.address || [d.street, d.city, d.state, d.zip].filter(Boolean).join(", ")).filter(Boolean);
+    raw = (r.data || []).filter(d => d.title || d.address || d.street);
+    picks = raw.map(d => d.title || d.address || [d.street, d.city, d.state, d.zip].filter(Boolean).join(", "));
     active = -1;
     renderSuggest();
   }, 300);
@@ -123,7 +125,7 @@ $("#addr").addEventListener("keydown", e => {
   if (e.key === "ArrowDown" && picks.length) { active = Math.min(active + 1, picks.length - 1); renderSuggest(); e.preventDefault(); }
   else if (e.key === "ArrowUp" && picks.length) { active = Math.max(active - 1, 0); renderSuggest(); e.preventDefault(); }
   else if (e.key === "Enter") {
-    if (box.style.display === "block" && active >= 0) { choose(picks[active]); e.preventDefault(); }
+    if (box.style.display === "block" && active >= 0) { choose(active); e.preventDefault(); }
     else { hideSuggest(); lookup(); }
   } else if (e.key === "Escape") hideSuggest();
 });
@@ -132,11 +134,11 @@ function renderSuggest() {
   const box = $("#suggest");
   if (!picks.length) return hideSuggest();
   box.innerHTML = picks.map((p, i) => `<div class="${i === active ? "active" : ""}" data-i="${i}">${esc(p)}</div>`).join("");
-  box.querySelectorAll("div").forEach(d => d.onclick = () => choose(picks[d.dataset.i]));
+  box.querySelectorAll("div").forEach(d => d.onclick = () => choose(+d.dataset.i));
   box.style.display = "block";
 }
 function hideSuggest() { $("#suggest").style.display = "none"; }
-function choose(p) { $("#addr").value = p; hideSuggest(); }
+function choose(i) { $("#addr").value = picks[i]; picked = raw[i] || null; hideSuggest(); }
 
 // ---------- lookup ----------
 $("#go").onclick = lookup;
@@ -149,7 +151,7 @@ async function lookup() {
   $("#go").disabled = true;
   $("#out").innerHTML = `<div class="card">Calling ${endpoints.length} endpoint(s)…</div>`;
   try {
-    const r = await post("/api/lookup", {address, endpoints});
+    const r = await post("/api/lookup", {address, endpoints, picked});
     if (r.error) throw new Error(r.error);
     last = r;
     renderResults(r);
@@ -221,7 +223,12 @@ function renderResults(r) {
 }
 
 function showPane(x, target = $("#pane")) {
-  const meta = `<div class="meta">POST ${esc(x.url)} · HTTP ${x.status ?? "error"} · ${x.ms} ms · request <code>${esc(JSON.stringify(x.request))}</code></div>`;
+  let meta = `<div class="meta">POST ${esc(x.url)} · HTTP ${x.status ?? "error"} · ${x.ms} ms · request <code>${esc(JSON.stringify(x.request))}</code></div>`;
+  if (x.attempts && x.attempts.length) {
+    const found = x.attempts.some(a => a.found);
+    meta += `<div class="meta"><b class="${found ? "" : "err"}">${found ? "Found on try " + x.attempts.length : "Not found after " + x.attempts.length + " tries"}:</b>` +
+      `<table style="margin-top:4px">${x.attempts.map((a, i) => `<tr><td class="k">${i + 1}. ${esc(a.how)}</td><td><code>${esc(JSON.stringify(a.request))}</code></td><td>HTTP ${a.status ?? "error"}</td><td>${a.found ? "found" : "no match"}</td></tr>`).join("")}</table></div>`;
+  }
   target.innerHTML = meta + `<div class="views">
       <button class="ghost" data-v="sections">Sections</button>
       <button class="ghost" data-v="fields">All fields</button>

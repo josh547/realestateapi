@@ -12,6 +12,7 @@ Run:
 """
 
 import os
+import re
 import time
 
 import requests
@@ -48,7 +49,7 @@ ENDPOINTS = {
         "path": "/v3/PropertyComps",
         "note": "Comparable recent sales and a value estimate.",
         "default": True,
-        "body": lambda a, pid: {"address": a},
+        "body": lambda a, pid: {"id": pid} if pid else {"address": a},
     },
     "avm": {
         "label": "AVM (value estimate)",
@@ -79,6 +80,74 @@ ENDPOINTS = {
         "body": lambda a, pid: {"address": a},
     },
 }
+
+
+# Street types the API may only recognise in one spelling.
+STREET_WORDS = {
+    "tpke": "Turnpike", "tpk": "Turnpike", "pkwy": "Parkway", "hwy": "Highway",
+    "expy": "Expressway", "blvd": "Boulevard", "ave": "Avenue", "av": "Avenue",
+    "st": "Street", "rd": "Road", "dr": "Drive", "ln": "Lane", "ct": "Court",
+    "pl": "Place", "ter": "Terrace", "cir": "Circle", "hl": "Hill",
+}
+ADDRESS_RE = re.compile(
+    r"^\s*(?P<house>\d+[A-Za-z\-]*)\s+(?P<street>[^,]+?)\s*,\s*(?P<city>[^,]+?)\s*,?\s*"
+    r"(?P<state>[A-Za-z]{2})\.?\s*(?P<zip>\d{5})?(?:-\d{4})?\s*$"
+)
+
+
+def tidy(address):
+    """Fix common typing slips: double spaces, a zip glued to the next word."""
+    address = re.sub(r"(\d{5})(?=[A-Za-z])", r"\1 ", address)
+    address = re.sub(r"\s+", " ", address).strip()
+    return address
+
+
+def split_address(address):
+    """'2352 Hempstead Tpke, East Meadow, NY 11554' -> house/street/city/state/zip."""
+    m = ADDRESS_RE.match(address)
+    if not m:
+        return None
+    parts = {k: v.strip() for k, v in m.groupdict().items() if v}
+    parts["state"] = parts["state"].upper()
+    return parts
+
+
+def spell_out(street):
+    words = street.split()
+    out = [STREET_WORDS.get(w.lower().rstrip("."), w) for w in words]
+    return " ".join(out)
+
+
+def detail_attempts(address, picked):
+    """The request bodies to try for Property Detail, best first, without repeats."""
+    tries = []
+    if picked:
+        if picked.get("id"):
+            tries.append(("suggestion id", {"id": picked["id"]}))
+        fields = {k: picked[k] for k in ("house", "street", "city", "state", "zip", "unit") if picked.get(k)}
+        if fields.get("house") and fields.get("street"):
+            tries.append(("suggestion fields", fields))
+    tries.append(("full address", {"address": address}))
+    parts = split_address(address)
+    if parts:
+        tries.append(("split fields", dict(parts)))
+        spelled = spell_out(parts["street"])
+        if spelled != parts["street"]:
+            tries.append(("street type spelled out", {**parts, "street": spelled}))
+            tries.append(("full address, spelled out",
+                          {"address": f"{parts['house']} {spelled}, {parts['city']}, {parts['state']} {parts.get('zip', '')}".strip()}))
+    seen, unique = set(), []
+    for label, body in tries:
+        key = repr(sorted(body.items()))
+        if key not in seen:
+            seen.add(key)
+            unique.append((label, body))
+    return unique
+
+
+def found_property(result):
+    data = (result.get("response") or {}).get("data") if result.get("ok") else None
+    return bool(data) and isinstance(data, dict)
 
 
 def call_api(path, body):
@@ -135,7 +204,10 @@ def autocomplete():
     search = (request.json or {}).get("search", "").strip()
     if len(search) < 3:
         return jsonify({"data": []})
+    search = tidy(search)
     result = call_api("/v2/AutoComplete", {"search": search, "search_types": ["A"]})
+    if result["ok"] and not (result["response"] or {}).get("data"):
+        result = call_api("/v2/AutoComplete", {"search": search})
     return jsonify(result["response"] if result["ok"] else {"data": [], "error": result["response"]})
 
 
@@ -146,7 +218,8 @@ def lookup():
         return jsonify({"error": "No API key. Put REALESTATEAPI_KEY=... in the .env file and restart."}), 400
 
     payload = request.json or {}
-    address = (payload.get("address") or "").strip()
+    address = tidy(payload.get("address") or "")
+    picked = payload.get("picked") or None
     chosen = [k for k in payload.get("endpoints", []) if k in ENDPOINTS]
     if not address:
         return jsonify({"error": "Type an address first."}), 400
@@ -154,17 +227,29 @@ def lookup():
     results = {}
     property_id = payload.get("id")
 
-    # Property Detail goes first so later calls (liens) can use its id.
+    # Property Detail goes first so later calls (comps, liens) can use its id.
     order = sorted(chosen, key=lambda k: 0 if k == "detail" else 1)
     for key in order:
         ep = ENDPOINTS[key]
-        result = call_api(ep["path"], ep["body"](address, property_id))
+        if key == "detail":
+            # Try several ways of describing the address until one finds the property.
+            attempts = []
+            for label, body in detail_attempts(address, picked):
+                result = call_api(ep["path"], body)
+                attempts.append({"how": label, "request": body, "status": result["status"],
+                                 "found": found_property(result)})
+                if found_property(result):
+                    break
+            result["attempts"] = attempts
+            if not found_property(result):
+                result["ok"] = False
+        else:
+            result = call_api(ep["path"], ep["body"](address, property_id))
         result["label"] = ep["label"]
         result["path"] = ep["path"]
         results[key] = result
-        if key == "detail" and result["ok"]:
-            data = (result["response"] or {}).get("data") or {}
-            property_id = property_id or data.get("id")
+        if key == "detail" and found_property(result):
+            property_id = property_id or result["response"]["data"].get("id")
 
     return jsonify({"address": address, "property_id": property_id, "results": results})
 
