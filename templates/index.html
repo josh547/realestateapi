@@ -236,7 +236,12 @@ const GEOM = ["Point", "MultiPoint", "LineString", "MultiLineString", "Polygon",
 function findGeo(resp) {
   const features = [];
   const walk = (v, props) => {
-    if (typeof v === "string" && /^\s*\{.*"type"/s.test(v)) { try { v = JSON.parse(v); } catch (e) { return; } }
+    if (typeof v === "string") {
+      const wkt = parseWkt(v);
+      if (wkt) { features.push({type: "Feature", geometry: wkt, properties: props}); return; }
+      if (!/^\s*\{.*"type"/s.test(v)) return;
+      try { v = JSON.parse(v); } catch (e) { return; }
+    }
     if (!v || typeof v !== "object") return;
     if (Array.isArray(v)) return v.forEach(x => walk(x, props));
     if (v.type === "FeatureCollection" && Array.isArray(v.features)) return v.features.forEach(f => walk(f, props));
@@ -247,7 +252,26 @@ function findGeo(resp) {
     for (const x of Object.values(v)) walk(x, Object.keys(own).length ? own : props);
   };
   walk(resp, {});
-  return features.length ? {type: "FeatureCollection", features} : null;
+  // Drop lone points (e.g. a "location" centroid) when there is a real outline to show.
+  const shapes = features.filter(f => f.geometry.type !== "Point");
+  const out = shapes.length ? shapes : features;
+  return out.length ? {type: "FeatureCollection", features: out} : null;
+}
+// Turn WKT text like "POLYGON((-73.55 40.72, ...))" into a GeoJSON geometry.
+const WKT_TYPES = {POINT: "Point", MULTIPOINT: "MultiPoint", LINESTRING: "LineString", MULTILINESTRING: "MultiLineString", POLYGON: "Polygon", MULTIPOLYGON: "MultiPolygon"};
+function parseWkt(text) {
+  const m = /^\s*(?:SRID=\d+;)?\s*(MULTIPOLYGON|POLYGON|MULTILINESTRING|LINESTRING|MULTIPOINT|POINT)\s*(?:Z|M|ZM)?\s*(\(.*\))\s*$/is.exec(text);
+  if (!m) return null;
+  const n = "(-?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)";
+  const json = m[2]
+    .replace(new RegExp(n + "\\s+" + n + "(?:\\s+-?[\\d.eE+-]+)*", "g"), "[$1,$2]")
+    .replace(/\(/g, "[").replace(/\)/g, "]");
+  let coords;
+  try { coords = JSON.parse(json); } catch (e) { return null; }
+  const type = WKT_TYPES[m[1].toUpperCase()];
+  if (type === "Point") coords = coords[0];
+  if (type === "MultiPoint") coords = coords.map(c => Array.isArray(c[0]) ? c[0] : c);
+  return {type, coordinates: coords};
 }
 function drawMap(geo, r) {
   if (!window.L) { $("#map").outerHTML = `<p class="meta err">The map library didn't load (check the static/leaflet folder). Use Download GeoJSON instead.</p>`; return; }
