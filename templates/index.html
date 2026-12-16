@@ -55,7 +55,11 @@
   .err { color: var(--bad); }
   .row { display: flex; gap: 8px; align-items: center; }
   textarea { width: 100%; font: 12px ui-monospace, Consolas, monospace; border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+  #map { height: 420px; border-radius: 8px; border: 1px solid var(--line); }
+  .maphead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
 </style>
+<link rel="stylesheet" href="/static/leaflet/leaflet.css">
+<script src="/static/leaflet/leaflet.js"></script>
 </head>
 <body>
 <header>
@@ -206,7 +210,10 @@ function renderResults(r) {
     const x = r.results[k];
     return `<button class="tab ${i === 0 ? "on" : ""}" data-k="${k}"><span class="dot ${x.ok ? "ok" : "bad"}"></span>${esc(x.label)}</button>`;
   }).join("");
-  $("#out").innerHTML = summaryCard(r) + `<div class="card"><div class="tabs">${tabs}<button class="tab" id="dl" style="margin-left:auto">Download all JSON</button></div><div id="pane"></div></div>`;
+  const geo = r.results.parcel ? findGeo(r.results.parcel.response) : null;
+  const mapCard = r.results.parcel ? `<div class="card"><div class="maphead"><b>Parcel boundary</b>${geo ? `<button class="ghost" id="dlgeo">Download GeoJSON</button>` : ""}</div>` +
+    (geo ? `<div id="map"></div>` : `<p class="meta err" style="margin:0">The Parcel call returned no boundary shape. Check the Parcel boundary tab below for the error or raw response.</p>`) + `</div>` : "";
+  $("#out").innerHTML = summaryCard(r) + mapCard + `<div class="card"><div class="tabs">${tabs}<button class="tab" id="dl" style="margin-left:auto">Download all JSON</button></div><div id="pane"></div></div>`;
   document.querySelectorAll(".tab[data-k]").forEach(t => t.onclick = () => {
     document.querySelectorAll(".tab").forEach(x => x.classList.remove("on"));
     t.classList.add("on");
@@ -220,6 +227,51 @@ function renderResults(r) {
     a.click();
   };
   showPane(r.results[keys[0]]);
+  if (geo) drawMap(geo, r);
+}
+
+// ---------- parcel map ----------
+const GEOM = ["Point", "MultiPoint", "LineString", "MultiLineString", "Polygon", "MultiPolygon", "GeometryCollection"];
+// Collect every GeoJSON shape anywhere in a response, whatever key it sits under.
+function findGeo(resp) {
+  const features = [];
+  const walk = (v, props) => {
+    if (typeof v === "string" && /^\s*\{.*"type"/s.test(v)) { try { v = JSON.parse(v); } catch (e) { return; } }
+    if (!v || typeof v !== "object") return;
+    if (Array.isArray(v)) return v.forEach(x => walk(x, props));
+    if (v.type === "FeatureCollection" && Array.isArray(v.features)) return v.features.forEach(f => walk(f, props));
+    if (v.type === "Feature" && v.geometry) { features.push({type: "Feature", geometry: v.geometry, properties: v.properties || props}); return; }
+    if (GEOM.includes(v.type) && (v.coordinates || v.geometries)) { features.push({type: "Feature", geometry: v, properties: props}); return; }
+    // Keep the plain values next to a shape as its popup text.
+    const own = Object.fromEntries(Object.entries(v).filter(([, x]) => x === null || typeof x !== "object"));
+    for (const x of Object.values(v)) walk(x, Object.keys(own).length ? own : props);
+  };
+  walk(resp, {});
+  return features.length ? {type: "FeatureCollection", features} : null;
+}
+function drawMap(geo, r) {
+  if (!window.L) { $("#map").outerHTML = `<p class="meta err">The map library didn't load (check the static/leaflet folder). Use Download GeoJSON instead.</p>`; return; }
+  const map = L.map("map");
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 20, maxNativeZoom: 19, attribution: "&copy; OpenStreetMap contributors"}).addTo(map);
+  const layer = L.geoJSON(geo, {
+    style: {color: "#2f6fed", weight: 3, fillOpacity: 0.15},
+    onEachFeature: (f, l) => {
+      const p = f.properties || {};
+      const rows = Object.entries(p).slice(0, 25).map(([k, v]) => `<tr><td class="k">${esc(k)}</td><td>${esc(v ?? "")}</td></tr>`).join("");
+      if (rows) l.bindPopup(`<table>${rows}</table>`, {maxWidth: 360});
+    },
+  }).addTo(map);
+  const d = r.results.detail && r.results.detail.ok ? (r.results.detail.response.data || {}) : {};
+  const lat = pick(d, "propertyInfo.latitude", "latitude"), lon = pick(d, "propertyInfo.longitude", "longitude");
+  if (lat != null && lon != null) L.marker([lat, lon]).addTo(map).bindPopup(esc(r.address));
+  const b = layer.getBounds();
+  if (b.isValid()) map.fitBounds(b, {padding: [30, 30], maxZoom: 19}); else map.setView([39.8, -98.6], 4);
+  $("#dlgeo").onclick = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(geo, null, 2)], {type: "application/geo+json"}));
+    a.download = r.address.replace(/[^a-z0-9]+/gi, "_").slice(0, 60) + "_parcel.geojson";
+    a.click();
+  };
 }
 
 function showPane(x, target = $("#pane")) {

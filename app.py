@@ -61,9 +61,9 @@ ENDPOINTS = {
     "parcel": {
         "label": "Parcel boundary",
         "path": "/v1/PropertyParcel",
-        "note": "Parcel shape (GeoJSON) for the lot.",
+        "note": "Parcel boundary as GeoJSON, drawn on a map.",
         "default": False,
-        "body": lambda a, pid: {"address": a},
+        "body": lambda a, pid: {"id": pid} if pid else {"address": a},
     },
     "liens": {
         "label": "Involuntary liens",
